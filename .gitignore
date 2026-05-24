@@ -132,7 +132,47 @@ dmypy.json
 # Pyre type checker
 .pyre/
 
+<<<<<<< HEAD
 outputs
 wandb
 exp
 LICENSE
+=======
+# Checkpoints downloaded by download_checkpoints.py
+exp/
+exp/**
+ASR/callbacks/
+ASR/callbacks/**
+ASR/media/
+ASR/media/**
+hifi_gan/g_*
+mouthroi_processing/benchmarks/**/models/*/
+mouthroi_processing/benchmarks/**/models/*.zip
+mouthroi_processing/benchmarks/**/language_models/*/
+mouthroi_processing/benchmarks/**/language_models/*.zip
+
+outputs
+wandb
+exp
+LICENSE
+
+# --- 运行时输出 / 日志 ---
+*.out
+nohup*.out
+log/
+logs_lrs2/
+test_output/
+batch_infer_*.out
+generated_audio/
+
+# --- LRS2 数据集文件（数据不提交 git）---
+lrs2_dataset/
+
+# --- 测试输出（WER 测试产物）---
+WER_test_zxy/
+
+# --- IDE ---
+.vscode/
+.idea/
+*.swp
+*.swo
