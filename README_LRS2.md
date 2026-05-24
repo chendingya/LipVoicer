@@ -72,15 +72,22 @@ CUDA_VISIBLE_DEVICES=7 ... --num-shards 8 --shard-id 7 --workers 4   # 卡7，~1
 
 ### `--workers` 与显存的关系
 
-每个 Worker 是一个独立进程，加载完整模型（MelGen 57M + ASR 34M + Vocoder 14M = ~105M 参数）。
+每个 Worker 加载完整模型（MelGen 57M + ASR 34M + Vocoder 14M ≈ 105M 参数）。实测单 worker 峰值显存（含 400 步扩散 + ASR 梯度反传）：
 
-| GPU 显存 | 安全 Worker 数 | 说明 |
+| 阶段 | 显存 |
+|------|------|
+| 模型加载 | ~1.7 GB |
+| 推理峰值 | ~3.0 GB |
+
+多 worker 共享 GPU 时显存近似线性叠加：
+
+| GPU 显存 | 安全 Worker 数 | 实际峰值（估算） |
 |----------|:------------:|------|
-| 24 GB（RTX 3090/4090） | 1 ~ 2 | 扩散 + ASR 梯度峰值为确定性内存 |
-| 48 GB（A6000 等） | 2 ~ 4 | |
-| 80 GB（A100 / H100） | 4 ~ 8 | 建议 **6** 个，留余量给 OS + CUDA 上下文 |
+| 24 GB（RTX 3090/4090） | 4 ~ 6 | 12 ~ 18 GB |
+| 48 GB（A6000 等） | 8 ~ 12 | |
+| 80 GB（A100 / H100） | 12 ~ 20 | 留 > 20% 余量给 OS + CUDA 上下文 |
 
-> **模型加载后空闲约 2 GB**，推理时扩散 + ASR 梯度反传峰值约 **8~12 GB/worker**。如果出现 OOM，降低 `--workers` 或使用 `--num-sub-shards` 减少单进程处理的视频量。
+> 建议 80GB 卡用 **8 ~ 12 个 worker**，兼顾吞吐和稳定性。如果出现 OOM，降低 worker 数即可。
 
 ---
 
@@ -124,12 +131,12 @@ wait
 - 替换 `N` 为 GPU 数量，`W` 为每卡 Worker 数
 - `logs_lrs2/` 需提前创建：`mkdir -p logs_lrs2`
 
-### 8 卡示例（80G 显存，worker=6）
+### 8 卡示例（80G 显存，worker=8）
 
 ```bash
 mkdir -p logs_lrs2
 
-# train: 8 卡 × 6 workers，每卡 ~10K 视频
+# train: 8 卡 × 8 workers，每卡 ~10K 视频
 for GPU in 0 1 2 3 4 5 6 7; do
     CUDA_VISIBLE_DEVICES=$GPU nohup python scripts/batch_infer_pretrain.py \
         --src-root /4T/lipreading_dataset/lrs2/lrs2-preprocessed/lrs2/lrs2_video_seg16s/main \
@@ -137,7 +144,7 @@ for GPU in 0 1 2 3 4 5 6 7; do
         --tsv-file lrs2_dataset/train_gen.tsv \
         --wrd-file lrs2_dataset/train_gen.wrd \
         --num-shards 8 --shard-id $GPU \
-        --gpu-id 0 --workers 6 \
+        --gpu-id 0 --workers 8 \
         > logs_lrs2/train_shard${GPU}.out 2>&1 &
 done
 wait
@@ -148,7 +155,7 @@ CUDA_VISIBLE_DEVICES=6 nohup python scripts/batch_infer_pretrain.py \
     --dst-root /4T/lipreading_dataset/lrs2/lrs2-preprocessed/lrs2/lrs2_generated_audio/valid \
     --tsv-file lrs2_dataset/valid_gen.tsv \
     --wrd-file lrs2_dataset/valid_gen.wrd \
-    --gpu-id 0 --workers 6 \
+    --gpu-id 0 --workers 8 \
     > logs_lrs2/valid.out 2>&1 &
 
 CUDA_VISIBLE_DEVICES=7 nohup python scripts/batch_infer_pretrain.py \
@@ -156,7 +163,7 @@ CUDA_VISIBLE_DEVICES=7 nohup python scripts/batch_infer_pretrain.py \
     --dst-root /4T/lipreading_dataset/lrs2/lrs2-preprocessed/lrs2/lrs2_generated_audio/test \
     --tsv-file lrs2_dataset/test_gen.tsv \
     --wrd-file lrs2_dataset/test_gen.wrd \
-    --gpu-id 0 --workers 6 \
+    --gpu-id 0 --workers 8 \
     > logs_lrs2/test.out 2>&1 &
 wait
 ```
@@ -213,3 +220,17 @@ grep "ok=" logs_lrs2/train_shard0.out | tail -1 # 进度
 watch -n 1 nvidia-smi                            # 显存
 pkill -f "batch_infer_pretrain.py"              # 停止
 ```
+
+## 断点续传
+
+脚本内置断点续传：每次处理前检查目标路径是否已存在 `.wav` 文件，存在则自动跳过。中断后**重新运行同一命令**即可继续，不会重复处理已完成视频。
+
+```bash
+# 被手动 pkill 或意外中断后，直接重跑：
+CUDA_VISIBLE_DEVICES=0 nohup python scripts/batch_infer_pretrain.py \
+    --src-root ... --dst-root ... --tsv-file ... --wrd-file ... \
+    --num-shards 8 --shard-id 0 --gpu-id 0 --workers 8 \
+    > logs_lrs2/train_shard0.out 2>&1 &
+```
+
+也可用 `--skip-list` 显式指定跳过清单。
