@@ -20,7 +20,7 @@ LRS2_DATASET_DIR="./lrs2_dataset"
 DST_ROOT="/4T/lipreading_dataset/lrs2/lrs2-preprocessed/lrs2/lrs2_generated_audio"
 SRC_ROOT="/4T/lipreading_dataset/lrs2/lrs2-preprocessed/lrs2/lrs2_video_seg16s/main"
 LOG_DIR="./logs_lrs2"
-WORKERS=4           # 每张卡并行 worker 数
+WORKERS=6           # 每张卡并行 worker 数（24G 可用 6~8，80G 可用 12~16）
 # =====================================================
 
 mkdir -p "$LOG_DIR"

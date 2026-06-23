@@ -41,6 +41,7 @@ import json
 import traceback
 import shutil
 import hashlib
+import time
 from glob import glob
 from tqdm import tqdm
 import warnings
@@ -77,10 +78,15 @@ import torchvision.transforms as transforms
 # 全局变量用于多进程
 worker_resources = {}
 
-def init_worker(gpu_id, cfg, ckpt_path, dataset_name='LRS3'):
+def init_worker(gpu_id, cfg, ckpt_path, dataset_name='LRS3', text_map=None):
     """Worker 初始化：加载模型到指定 GPU。
-    dataset_name: 'LRS2' 或 'LRS3'，用于加载对应 ASR 模型。"""
+    dataset_name: 'LRS2' 或 'LRS3'，用于加载对应 ASR 模型。
+    text_map: LRS2 模式下的 {video_path: text} 映射。"""
     global worker_resources
+    
+    # 设置 text_map（跨进程传递）
+    if text_map is not None:
+        worker_resources['text_map'] = text_map
     
     # 初始化时静默输出
     with open(os.devnull, 'w') as f, contextlib.redirect_stdout(f), contextlib.redirect_stderr(f):
@@ -535,6 +541,7 @@ def main():
     parser.add_argument('--asr-start', type=int, default=270, help='ASR引导开始步数 (t_asr)')
     parser.add_argument('--save-intermediates', action='store_true', help='保存中间结果（频谱图等）')
     parser.add_argument('--gpu-id', type=int, default=0, help='GPU ID')
+    parser.add_argument('--max-samples', type=int, default=0, help='最多处理的样本数（0=不限制）')
     
     args = parser.parse_args()
     
@@ -677,8 +684,31 @@ def main():
         print("无待处理样本，退出。")
         sys.exit(0)
     
+    # ---- 计算待处理视频的总时长（用于 RTF 计算）----
+    video_duration_map = {}
+    if args.tsv_file:
+        with open(args.tsv_file, 'r') as f:
+            tsv_lines = f.readlines()
+        for tl in tsv_lines[1:]:
+            tl_parts = tl.strip().split('\t')
+            if len(tl_parts) >= 4:
+                tl_vp = tl_parts[1] if len(tl_parts) >= 2 else ''
+                try:
+                    tl_nframes = int(tl_parts[3])
+                    video_duration_map[tl_vp] = tl_nframes / 25.0
+                except (ValueError, IndexError):
+                    pass
+    # 限制最大样本数
+    if args.max_samples > 0 and len(jobs) > args.max_samples:
+        print(f"限制样本数: {len(jobs)} -> {args.max_samples}")
+        jobs = jobs[:args.max_samples]
+    
+    total_job_duration = sum(video_duration_map.get(vp, 0.0) for vp in jobs)
+    print(f"待处理视频总时长: {total_job_duration:.1f}s ({total_job_duration/3600:.2f}h)")
+    
     # ---- 开始推理 ----
     print(f"使用 GPU {args.gpu_id}")
+    inference_start_time = time.time()
     
     import uuid
     staging_root = os.path.join(dst_root, f".staging_{os.getpid()}_{uuid.uuid4().hex[:6]}")
@@ -708,7 +738,7 @@ def main():
         
         with mp.Pool(processes=args.workers,
                      initializer=init_worker,
-                     initargs=(args.gpu_id, cfg, ckpt_path, dataset_name)) as pool:
+                     initargs=(args.gpu_id, cfg, ckpt_path, dataset_name, text_map)) as pool:
             with tqdm(total=len(jobs), desc="Processing", unit="video") as pbar:
                 for video_path, status, info in pool.imap_unordered(worker_process_wrapper, task_args):
                     if status == "ok":
@@ -750,9 +780,19 @@ def main():
         pass
     
     # ---- 汇总 ----
+    inference_elapsed = time.time() - inference_start_time
     total = ok + failed + len(pre_skipped)
     print("\n==== 批处理汇总 ====")
     print(f"总数: {total} | 成功: {ok} | 失败: {failed} | 跳过: {len(pre_skipped)}")
+    print(f"推理总耗时: {inference_elapsed:.1f}s ({inference_elapsed/3600:.2f}h)")
+    if total_job_duration > 0 and ok > 0:
+        # RTF = 处理时间 / 音频总时长
+        rtf = inference_elapsed / total_job_duration
+        print(f"\n==== RTF (Real-Time Factor) ====")
+        print(f"RTF = {rtf:.4f}")
+        print(f"  推理时间: {inference_elapsed:.1f}s")
+        print(f"  视频总时长: {total_job_duration:.1f}s")
+        print(f"  含义: 处理 1 秒视频需要 {rtf:.2f} 秒")
     
     if failed_list:
         print("\n失败清单：")

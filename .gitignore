@@ -176,3 +176,6 @@ WER_test_zxy/
 .idea/
 *.swp
 *.swo
+
+# 临时日志
+tmp_log.txt
